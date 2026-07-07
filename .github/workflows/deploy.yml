@@ -1,0 +1,72 @@
+# Name shown in the GitHub Actions tab
+name: Build and Push Docker Image
+
+# WHEN this pipeline runs
+on:
+  push:
+    branches:
+      - main # runs every time you push to the main branch
+  workflow_dispatch: # also lets you trigger it manually from GitHub UI
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest # GitHub gives us a temporary Ubuntu VM to run this job
+
+    steps:
+      # Step 1: Get your repository's code onto the runner
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # Step 2: Log in to Docker Hub using secrets (never hardcode credentials!)
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Step 3: Set up Docker Buildx (a more powerful builder, supports caching)
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Step 4: Build the image and push it to Docker Hub
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: . # use the Dockerfile in the repo root
+          push: true # actually push after building
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/space-tourism-site:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/space-tourism-site:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # SECOND JOB: runs only after build-and-push finishes successfully
+  deploy:
+    needs: build-and-push # wait for the image to be pushed first
+    runs-on: ubuntu-latest
+
+    steps:
+      # SSH into the VPS and run deployment commands there
+      - name: Deploy to server via SSH
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USERNAME }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            # Pull the newly pushed image
+            docker pull ${{ secrets.DOCKERHUB_USERNAME }}/space-tourism-site:latest
+
+            # Stop and remove the old container if it exists (ignore errors if it doesn't)
+            docker stop space-tourism || true
+            docker rm space-tourism || true
+
+            # Start a new container from the fresh image
+            docker run -d \
+              -p 80:80 \
+              --name space-tourism \
+              --restart unless-stopped \
+              ${{ secrets.DOCKERHUB_USERNAME }}/space-tourism-site:latest
+
+            # Clean up old unused images to save disk space
+            docker image prune -f
